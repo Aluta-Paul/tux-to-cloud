@@ -1,0 +1,495 @@
+# SadServers – Saint John: What Is Writing to This Log File?
+
+**Difficulty:** Easy perfect for day 1 TICKET.  
+**Category:** Linux Process & Disk Management  
+**Focus:** Disk investigation, process identification, process ownership, parent-child relationships and termination.
+
+## 1. The Challenge
+
+A developer created a testing program that continuously writes to `/var/log/bad.log`, gradually filling up disk space.
+
+The program is no longer needed. The objective is to identify the process responsible and terminate it without deleting the log file.
+
+### My Investigation Approach - as of today ✨😎
+
+Rather than immediately terminating processes and are not able to answer why we got there to start with, I instead follow a structured troubleshooting process(current iteration, please suggest your approach):
+
+**Filesystem → Directory → File → Process → Ownership → Parent Process → Termination → Verification**
+
+This approach helps establish where the problem originates before taking corrective action.
+
+---
+
+## 2. Filesystem – Establish the Scope
+
+```bash
+df -h
+```
+
+**Purpose:** Identify filesystems and determine their current disk-space utilization.
+-> Here i hope to confirm my serve is not running out of space yet.
+
+Key fields:
+- `Filesystem`: Disk partition or filesystem.
+- `Size`: Total filesystem capacity.
+- `Used`: Occupied space.
+- `Avail`: Available space. my important number
+- `Use%`: Percentage of space consumed.
+- `Mounted on`: Filesystem mount point.
+
+**What I am looking for:** A filesystem approaching full capacity, particularly the root filesystem (`/`) or a dedicated data/log partition.
+-> We always look at the available space and not free memory, because Linux hates memory seating freely.
+
+---
+
+## 3. Directory – Locate Where Disk Space Is Being Consumed
+
+```bash
+sudo du -xh -d 1 / 2>/dev/null | sort -hr
+```
+
+### Understanding the command
+
+| Component | Explanation |
+|---|---|
+| `sudo` | Executes with elevated privileges to access protected directories. |
+| `du` | Disk Usage; measures space occupied by files and directories. |
+| `-x` | Restricts the scan to the same filesystem, avoiding other mounted filesystems. |
+| `-h` | Human-readable sizes (KB, MB, GB). |
+| `-d 1` | Maximum depth 1. Displays the immediate subdirectories of `/` without listing all nested directories. |
+| `/` | Starting directory: the root filesystem hierarchy. |
+| `2>/dev/null` | Redirects standard error (file descriptor 2) to `/dev/null`, GOAL is to suppressing error messages mainly permission-denied warnings. |
+| `\|` | Pipes the output into another command. |
+| `sort -hr` | Sorts human-readable sizes numerically in reverse order, placing the largest first. |
+
+**Why `-d 1` matters:** I want a high-level overview first. If `/var` is consuming significant space, I can investigate `/var` separately instead of generating an overwhelming list of every file on the server.
+
+This is what i ran after getting the overview:
+
+```bash
+sudo du -xh -d 1 /var 2>/dev/null | sort -hr
+```
+
+This narrows the investigation to `/var`.
+
+---
+
+## 4. File – Identify Large or Suspicious Files
+
+If `/var/log` appears to be consuming significant space:
+
+```bash
+sudo du -ah /var/log | sort -hr | head -20
+```
+
+- `-a`: Includes files as well as directories.
+- `head -20`: Displays the 20 largest entries.
+
+**IMPORTANT NOTE:** the largest file is not necessarily the file causing the incident
+
+### Investigation Note: Why the Largest-File Search Did Not Identify `bad.log`
+
+The command:
+
+```bash
+sudo du -ah /var/log | sort -hr | head -35
+```
+
+ranks files and directories by their current disk usage. However, this only provides a snapshot of space consumption; it does not identify which files are actively growing.
+
+In this challenge, `/var/log/journal` occupied approximately 49 MB, while `/var/log/bad.log` occupied only 16 KB.
+
+This did not mean `bad.log` was harmless. It was a small file being continuously written to, making its growth rate and associated process more important than its current size.
+
+**The distinction:**
+- `du` helps identify what is consuming space.
+- `watch` helps identify what is growing.
+- `tail -f` helps observe incoming log entries.
+- `lsof` identifies the process holding the file open.
+
+When investigating disk incidents, I should not rely exclusively on the largest-file list. I must also investigate the files identified in the incident description and look for continuously growing files.
+
+**so additional rule**
+If you suspect a particular file is growing, monitor it directly:
+
+`watch -n 2 'sudo du -ah /var/log 2>/dev/null | sort -hr | head -20'`
+
+If a particular file keeps increasing in size, investigate it.
+
+For a more targeted search,
+`sudo find /var/log -type f -printf '%s %p\n' | sort -nr | head -20`
+
+
+Once a suspicious file is identified:
+
+```bash
+ls -lh /var/log/bad.log
+```
+
+Monitor its size drill down version:
+
+```bash
+watch -n 2 'ls -lh /var/log/bad.log'
+
+watch -n 1 'stat -c "%n %s bytes" /var/log/bad.log'
+```
+
+Follow incoming log entries:
+
+```bash
+tail -f /var/log/bad.log
+```
+
+**What I am looking for:** A file whose size continues increasing or whose contents show repeated application output.
+
+---
+
+## 5. Process – Identify What Is Writing to the File
+
+Confirm which files are actively being written to :
+`sudo lsof +D /var/log`
+`sudo lsof /var/log/* 2>/dev/null`
+Here we Look for:
+- Files opened for writing.
+- Unexpected application processes.
+- Processes repeatedly writing to log files.
+
+```bash
+sudo lsof /var/log/bad.log
+```
+
+`lsof` means List Open Files.
+
+It identifies processes currently holding the specified file open.
+
+Important output fields:
+
+| Field | Meaning |
+|---|---|
+| COMMAND | Program name. |
+| PID | Process ID. |
+| USER | User running the process. |
+| FD | File descriptor and access mode. |
+| NAME | File being accessed. |
+
+For example, `3w` indicates file descriptor 3 opened for writing.
+
+I discovered this as an alternative:
+
+```bash
+sudo fuser -v /var/log/bad.log
+```
+
+This identifies processes accessing the file.
+
+---
+
+## 6. Process Ownership – Inspect the Running Program
+
+Once the PID is identified:
+
+```bash
+ps -fp PID
+```
+
+For more detailed information:
+
+```bash
+ps -p PID -o pid,ppid,user,stat,etime,%cpu,%mem,cmd
+```
+
+Important fields:
+
+- `PID`: Process ID.
+- `PPID`: Parent Process ID.
+- `USER`: Process owner.
+- `STAT`: Process state.
+- `ETIME`: Elapsed running time.
+- `%CPU`: CPU utilization.
+- `%MEM`: Memory utilization.
+- `CMD`: Executed command and arguments.
+
+To inspect the actual command line:
+
+```bash
+sudo tr '\0' ' ' < /proc/PID/cmdline
+```
+
+**What I am looking for:** The executable, its arguments, the user running it and how long it has been running.
+
+---
+
+## 7. Parent Process – Trace the Process Origin
+
+```bash
+pstree -sp PID
+```
+
+Displays the process ancestry, showing which processes started or launched the process.
+
+### Reading the Process Tree
+
+```bash
+pstree -sp PID
+```
+
+Displays the ancestry of a process, tracing it backwards from the target process to its parent processes and ultimately the process that started the chain.
+
+**Example output:**
+
+```text
+systemd(1)───sshd(850)───bash(920)───python3(1250)
+```
+
+**How to read the tree:**
+
+We read the tree from left to right like arabs👌😎, starting with the oldest ancestor and moving towards the target process.
+
+```text
+systemd (PID 1)
+    |
+    └── sshd (PID 850)
+            |
+            └── bash (PID 920)
+                    |
+                    └── python3 (PID 1250)  <-- Target process
+```
+
+In this example:
+
+1. `systemd (PID 1)` is the initial system process and ancestor of this process chain.
+2. `sshd (PID 850)` represents the SSH service handling the connection.
+3. `bash (PID 920)` is the shell started for the SSH session.
+4. `python3 (PID 1250)` is the target process running under that shell.
+
+HUMAN READ: Python3 Was started with BASH which was started with SSH connection which was launched with systemd. which is  usually process 1 in the boot process. Actually i should do a readme for LINUX BOOT process.
+
+**Understanding the relationship:**
+
+- `systemd` is an ancestor of all the processes shown.
+- `sshd` is the parent of `bash`.
+- `bash` is the immediate parent of `python3`.
+- `python3` is the child process I am investigating.
+
+
+**Why this matters:**
+
+Identifying the parent process helps me understand how a process was launched. This is now the thing that makes me pround. 
+I saw an article saying If the parent is a service manager or supervisor, terminating the child alone may not solve the problem permanently because the parent could restart it.
+
+Here are practical examples of what that means.
+
+### **1. Parent is;**`systemd`**;(service manager)**
+
+Example:
+
+```
+systemd(1)───python3(1250)
+```
+
+Suppose `python3` is the bad file so its writing continuously to a log file.
+
+Inspect its parent:
+
+```
+ps -fp 1
+```
+
+If the Python process is managed by a systemd service, killing the Python PID may only stop it temporarily. 
+Systemd may restart it if the service has a restart policy. You see why its a poor way of solving without knowing parent.
+
+Investigate:
+
+```
+systemctl status name-of-service
+```
+
+To stop the service properly:
+
+```
+sudo systemctl stop name-of-service
+```
+
+### **2. Parent is**`supervisord`**;(process supervisor)**
+
+Example:
+
+```
+systemd(1)───supervisord(700)───python3(1250)
+```
+
+`supervisord` manages application processes and can automatically restart them when they exit.
+
+Instead of repeatedly killing Python, investigate the supervisor configuration and stop the managed program:
+
+```
+sudo supervisorctl status
+```
+
+Then:
+
+```
+sudo supervisorctl stop program-name
+```
+
+### **3. Parent is;**`cron`**;(scheduled task)**
+
+Example:
+
+```
+systemd(1)───cron(600)───sh(1100)───python3(1250)
+```
+
+The process may have been launched by a scheduled cron job.
+
+Killing Python may not solve the problem permanently because cron could launch it again at the next scheduled execution.
+
+Investigate:
+
+```
+crontab -l
+```
+
+Also check system-wide scheduled jobs under `/etc/cron.d/` and `/etc/crontab`.
+
+### *Quick reference- to update*
+
+| Parent process | What it suggests                | What to investigate     |
+| -------------- | ------------------------------- | ----------------------- |
+| `systemd`      | System service management       | `systemctl status`      |
+| `supervisord`  | Application process supervision | `supervisorctl status`  |
+| `cron`         | Scheduled execution             | `crontab -l`            |
+| `bash`         | Shell-launched process          | Shell command/script    |
+| `sshd`         | SSH session ancestry            | Login session and shell |
+
+**My DevOps principle-that i ahve adopted:** Don't just terminate a process; understand what manages it. If a service manager or supervisor owns the process lifecycle, stop or correct it at that level to prevent automatic restarts.
+
+I should therefore investigate the parent process before deciding on the corrective action.
+
+
+To inspect the immediate parent:
+
+```bash
+ps -fp PPID
+```
+
+**Why this matters:** as we had mentioned a process may have been launched by a shell, systemd service, scheduled task or another application. Understanding its origin helps.
+---
+
+## 8. Termination – Stop the Unwanted Process
+
+After confirming the process is responsible:
+
+```bash
+sudo kill PID
+```
+
+By default, this sends SIGTERM (signal 15), requesting graceful termination.
+
+If the process refuses to terminate after investigation:
+
+```bash
+sudo kill -9 PID
+```
+
+SIGKILL forcibly terminates the process and should be a last resort.
+
+**Important:** The challenge specifically requires retaining `/var/log/bad.log`. Do not delete it.
+
+---
+
+## 9. Verification – Confirm the Resolution.😎😎
+
+Check whether the process is still running:
+
+```bash
+ps -p PID
+```
+
+Check whether any process still holds the file open:
+
+```bash
+sudo lsof /var/log/bad.log
+```
+
+Confirm the log file still exists:
+
+```bash
+ls -lh /var/log/bad.log
+```
+
+Check filesystem utilization again:
+
+```bash
+df -h
+```
+
+Monitor the file to establish that it is no longer growing. And brag about it, especially if it was a crisis 
+
+**Expected result:**
+- The unwanted process is terminated.
+- The log file remains intact.
+- No unwanted process continues writing to it.
+- Disk utilization is checked again to confirm recovery.
+
+---
+
+## 10. Complete Investigation Flow
+
+```text
+FILESYSTEM
+    |
+    |-- df -h
+    |
+    v
+DIRECTORY
+    |
+    |-- du -xh -d 1 / 2>/dev/null | sort -hr
+    |
+    v
+FILE
+    |
+    |-- du -ah /var/log | sort -hr | head -20
+    |
+    v
+PROCESS
+    |
+    |-- lsof /var/log/bad.log
+    |
+    v
+PROCESS DETAILS
+    |
+    |-- ps -fp PID
+    |
+    v
+PARENT PROCESS
+    |
+    |-- pstree -sp PID
+    |
+    v
+TERMINATION
+    |
+    |-- sudo kill PID
+    |
+    v
+VERIFICATION
+    |
+    |-- lsof /var/log/bad.log
+    |-- ls -lh /var/log/bad.log
+    |-- df -h
+```
+
+## summary
+
+1. `df` establishes filesystem-level utilization.
+2. `du` helps locate directories and files consuming space.
+3. `watch` and `tail -f` help identify continuously growing files.
+4. `lsof` connects an open file to the process accessing it.
+5. `ps` reveals process details, ownership and parent PID.
+6. `pstree` helps trace process ancestry.
+7. `kill` provides a controlled way to terminate unwanted processes.
+8. Verification is essential: stopping a process does not automatically guarantee that disk space has been recovered.
+
+
+
+**The objective is not just to fix the immediate problem, but to understand the system well enough to prevent recurring incidents. In thaht spirit improve my algorithm**
