@@ -109,6 +109,125 @@ This did not mean `bad.log` was harmless. It was a small file being continuously
 
 When investigating disk incidents, I should not rely exclusively on the largest-file list. I must also investigate the files identified in the incident description and look for continuously growing files.
 
+
+## Understanding Important Directories Under `/var`
+
+Linux uses `/var` to store variable data generated or maintained by the operating system and applications. Different subdirectories serve different purposes.
+
+| Directory | Purpose | Examples |
+|---|---|---|
+| `/var/cache` | Stores cached data that applications can recreate or download again. | APT package cache, application caches. |
+| `/var/spool` | Holds queued work waiting to be processed. | Print jobs, mail queues, scheduled job queues. |
+| `/var/log` | Stores system and application logs. | `syslog`, `auth.log`, application logs. |
+| `/var/lib` | Stores persistent application and service state. | Databases, package state, Docker data. |
+| `/var/tmp` | Stores temporary files that may survive reboots. | Application temporary data. |
+
+### Why These Directories Matter During Disk Investigation
+
+When investigating disk usage, I should not assume that `/var/log` is always responsible.
+
+I first establish which directory is consuming the most space:
+
+```bash
+sudo du -xh -d 1 /var 2>/dev/null | sort -hr
+```
+
+I then investigate the directories based on their reported usage and the nature of the incident.
+
+For example:
+
+```bash
+# Investigate cache
+sudo du -ah /var/cache | sort -hr | head -20
+
+# Investigate queued work
+sudo du -ah /var/spool | sort -hr | head -20
+
+# Investigate system and application logs
+sudo du -ah /var/log | sort -hr | head -20
+
+# Investigate persistent application data
+sudo du -xh -d 1 /var/lib | sort -hr
+
+# Investigate temporary files
+sudo du -ah /var/tmp | sort -hr | head -20
+```
+
+**Key takeaway:** Directory names help me understand what type of data I am investigating, but disk-usage measurements guide where I investigate first. I should also consider file growth and process activity, not just current file size.
+
+The main difference is the `-a`**;option versus the;**`-x`**;option**. They solve different problems.
+
+| Command  | Meaning                                                                                           |
+| -------- | ------------------------------------------------------------------------------------------------- |
+| `du -ah` | Shows disk usage for **all files and directories**, in human-readable format.                     |
+| `du -xh` | Shows disk usage for directories, in human-readable format, but stays on the **same filesystem**. |
+
+### **1;**`du -ah`
+
+- `-a` = Include all files as well as directories.
+- `-h` = Human-readable sizes (KB, MB, GB).
+
+Example:
+
+```
+sudo du -ah /var/log
+```
+
+Possible output:
+
+```
+4.0K    /var/log/auth.log
+12M     /var/log/syslog
+49M     /var/log/journal
+56M     /var/log
+```
+
+Use it when you want to identify **which individual files or directories are consuming space**.
+
+### **2;**`du -xh`
+
+- `-x` = Stay on the same filesystem; do not cross into other mounted filesystems.
+- `-h` = Human-readable sizes.
+
+Example:
+
+```
+sudo du -xh -d 1 /var
+```
+
+This helps you investigate the size of directories under `/var` without accidentally scanning other mounted filesystems.
+
+### **3. Combine them when necessary**
+
+You can use both options together:
+
+```
+sudo du -xah /var/log
+```
+
+This shows individual files and directories while staying on the same filesystem.
+
+**My recommended investigation sequence:**
+
+```
+# 1. Identify which filesystem is full
+df -h
+
+# 2. Identify the largest directories under /
+sudo du -xh -d 1 / 2>/dev/null | sort -hr
+
+# 3. Investigate individual files in the suspicious directory
+sudo du -ah /var/log | sort -hr | head -20
+```
+
+**Remember:**
+
+- `-a` controls *what gets displayed*: files and directories.
+- `-x` controls *where the scan is allowed to go*: the same filesystem only.
+- `-h` controls *how sizes are displayed*: human-readable.
+
+
+
 **so additional rule**
 If you suspect a particular file is growing, monitor it directly:
 
