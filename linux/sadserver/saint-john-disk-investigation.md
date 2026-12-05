@@ -293,6 +293,102 @@ Important output fields:
 
 For example, `3w` indicates file descriptor 3 opened for writing.
 
+Let's break this down using your actual output:
+
+```
+COMMAND   PID  USER   FD   TYPE DEVICE SIZE/OFF   NODE NAME
+badlog.py 591 admin    3w   REG  259,1    50757 265802 /var/log/bad.log
+```
+
+The important column is **FD**, which means *File Descriptor*.
+
+### **5.1. What is a file descriptor?**
+
+Linux represents an open file using a number called a file descriptor (FD).
+
+Think of it as a handle that a process uses to access an open file.
+
+For example, Linux gives every process three standard file descriptors:
+
+| FD | Name   | Purpose                                   |
+| -- | ------ | ----------------------------------------- |
+| 0  | stdin  | Standard input (input)   |
+| 1  | stdout | Standard output (output) |
+| 2  | stderr | Standard error (terminal error output)  |
+
+When a program opens another file, Linux assigns it another available descriptor, often starting at 3.
+
+### **5.2. So meanin of **`3w`**
+
+
+```
+FD
+3w
+```
+
+It consists of:
+
+- `3` = File descriptor number 3.
+- `w` = The file is open for writing.
+
+So Python process 591 has file descriptor 3 associated with `/var/log/bad.log`, opened for writing.
+
+Other common `lsof` FD indicators include:
+
+| Indicator | Meaning                            |
+| --------- | ---------------------------------- |
+| `0r`      | FD 0, open for reading             |
+| `1w`      | FD 1, open for writing             |
+| `2w`      | FD 2, open for writing             |
+| `3r`      | FD 3, open for reading             |
+| `3w`      | FD 3, open for writing             |
+| `4u`      | FD 4, open for reading and writing |
+
+### **5.3. How does this connect the process to the log?**
+
+Think about what happened:
+
+1. `badlog.py` runs.
+2. The Python program opens `/var/log/bad.log`.
+3. Linux assigns the opened file descriptor `3`.
+4. The program uses that descriptor to write data to the file.
+
+You can actually inspect this relationship through `/proc`:
+
+```
+ls -l /proc/591/fd/
+```
+
+You may see something like:
+
+```
+0 -> /dev/null
+1 -> /dev/null
+2 -> /dev/null
+3 -> /var/log/bad.log
+```
+
+This shows where each file descriptor points.
+
+The important relationship is:
+
+**Python process**
+
+PID 591 · badlog.py
+
+**File descriptor 3**
+
+Open for writing
+
+**/var/log/bad.log**
+
+### **5.4. One important distinction**
+
+`3w` proves that the process has the file open for writing. It does not, by itself, prove that the process is writing at that exact moment.
+
+so:::
+**The takeaway here is:** `lsof` helps answer *which process has this file open, and how is it accessing it?* In above example the investiation sow, it connected `badlog.py` (PID 591) to the log file through file descriptor 3w.
+
 I discovered this as an alternative:
 
 ```bash
