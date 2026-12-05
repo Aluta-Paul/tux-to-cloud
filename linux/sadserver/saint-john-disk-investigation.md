@@ -495,6 +495,185 @@ ps -fp PPID
 **Why this matters:** as we had mentioned a process may have been launched by a shell, systemd service, scheduled task or another application. Understanding its origin helps.
 ---
 
+````
+## Process Inspection and Lifecycle Investigation
+
+### 1. Inspect the Process to get the `process ID` and the `Parents proccess id`
+
+After identifying the process using `fuser` or `lsof`, drill down:
+
+```bash
+ps -f PID
+````
+
+The objective is to understand the process's identity, execution details and parent process.
+
+However, `ps -f PID` does not reliably provide the full-format process information for a specific PID. Use:
+
+```
+ps -fp PID
+```
+
+The `-p` option selects the specified process ID, while `-f` requests full-format output.
+
+Useful fields:
+
+| Field | Meaning                   |
+| ----- | ------------------------- |
+| UID   | User running the process  |
+| PID   | Process ID                |
+| PPID  | Parent Process ID         |
+| C     | CPU utilization factor    |
+| STIME | Process start time        |
+| TTY   | Controlling terminal      |
+| STAT  | Process state             |
+| TIME  | Total CPU time consumed   |
+| CMD   | Command and its arguments |
+
+To inspect the command-line arguments directly:
+
+```
+sudo tr '\0' ' ' < /proc/PID/cmdline
+
+NEXT: We ass the PROC- the imaginary file
+
+```
+
+`/proc/PID/cmdline` contains the command-line arguments separated by null characters. `tr` converts these separators into spaces for readability.
+
+### **2. Understand the Parent Process**
+
+Inspect the current parent process:
+
+```
+ps -fp PPID
+```
+
+For example, if the process has PPID 1:
+
+```
+ps -fp 1
+```
+
+This identifies the initial process (PID 1), which is typically `systemd` on modern Linux systems.
+
+Trace the current process ancestry:
+
+```
+pstree -sp PID
+```
+
+This displays the process and its current parent hierarchy.
+
+**Important:** The current parent is not necessarily the original launcher. A process whose original parent exits can be reparented to PID 1.
+
+### **3. Inspect the Process Control Group**
+
+
+When the process tree does not sufficiently explain how a process is managed, inspect its cgroup:
+
+This is particularly useful. It can reveal whether the process belongs to a systemd service, user session, or another control group.
+
+```
+cat /proc/PID/cgroup
+```
+
+ONLINE Notes showed that a control group (cgroup) organizes processes so Linux can manage and monitor resources such as CPU and memory. You now see why its a gem
+
+It also helps establish which service or control group a process belongs to.
+
+For example:
+
+```
+0::/system.slice/cron.service
+```
+
+This indicates that the process belongs to the `cron.service` control group.
+
+Unlike PPID, which identifies the current parent process, the cgroup provides information about the process's service or resource-management grouping.
+
+### **4. Useful**`/proc/PID/`**Files**
+
+Linux exposes process-specific information through the `/proc` virtual filesystem.
+
+| File                | Purpose                                                                 |
+| ------------------- | ----------------------------------------------------------------------- |
+| `/proc/PID/cmdline` | Command and arguments used to start the process.                        |
+| `/proc/PID/status`  | Process details including state, PID, PPID, UID and memory information. |
+| `/proc/PID/cgroup`  | Control group membership.                                               |
+| `/proc/PID/environ` | Environment variables available to the process.                         |
+| `/proc/PID/fd/`     | Symbolic links to the process's open file descriptors.                  |
+| `/proc/PID/exe`     | Symbolic link to the executable being run.                              |
+| `/proc/PID/cwd`     | Symbolic link to the process's current working directory.               |
+| `/proc/PID/io`      | Process I/O accounting information, including bytes read and written.   |
+| `/proc/PID/stat`    | Detailed process statistics, including state, parent PID and CPU usage. |
+
+Useful inspection commands:
+
+```
+cat /proc/PID/status
+cat /proc/PID/cgroup
+cat /proc/PID/io
+ls -l /proc/PID/fd/
+readlink /proc/PID/exe
+readlink /proc/PID/cwd
+```
+
+**Note:** Access to some process information may require elevated privileges. 
+
+### **5. Identify the Managing Service**
+
+Once the cgroup indicates a systemd service, investigate the service:
+
+```
+systemctl status PID
+```
+
+This can reveal:
+
+- The systemd unit associated with the process.
+- The service's active state.
+- Its main process ID.
+- Other processes within its cgroup.
+- Recent service logs.
+
+For example, a process belonging to `cron.service` may have been launched by a scheduled cron job.
+
+Inspect the relevant scheduled jobs:
+
+```
+crontab -l
+sudo crontab -u USER -l
+cat /etc/crontab
+ls -l /etc/cron.d/
+```
+
+Inspect recent cron logs:
+
+```
+journalctl -u cron.service
+```
+
+IMPORTANT NOTE I found: On systems where the service is named `crond`, use:
+
+```
+journalctl -u crond.service
+```
+
+The objective is to establish how the process is launched and what mechanism may restart it.
+
+**Important:** Do not stop an entire service such as cron simply because it launched one unwanted process. Identify and correct the specific scheduled job where possible.- Should I also talk about how to create cron jobs. Maybe i will!
+
+### **6. Corrective Action**
+
+Once the process owner and launch mechanism are understood:
+
+- Remove or disable the unwanted scheduled job if applicable.
+- Stop the responsible service if the service itself is the source of the problem.
+- Terminate an individual process if appropriate.
+
+Graceful termination:
+
 ## 8. Termination – Stop the Unwanted Process
 
 After confirming the process is responsible:
@@ -556,47 +735,57 @@ Monitor the file to establish that it is no longer growing. And brag about it, e
 ## 10. Complete Investigation Flow
 
 ```text
+## **Complete Disk Investigation Workflow**
+
 FILESYSTEM
     |
     |-- df -h
-    |
     v
 DIRECTORY
     |
-    |-- du -xh -d 1 / 2>/dev/null | sort -hr
-    |
+    |-- du -xh -d 1 /
+    |-- du -xh -d 1 /var
     v
 FILE
     |
-    |-- du -ah /var/log | sort -hr | head -20
-    |
+    |-- du -ah /var/log
+    |-- find /var/log -type f
+    |-- watch / stat
     v
-PROCESS
+PROCESS IDENTIFICATION
     |
-    |-- lsof /var/log/bad.log
-    |
+    |-- fuser -v /path/to/file
+    |-- lsof /path/to/file
     v
-PROCESS DETAILS
+PROCESS INSPECTION
     |
     |-- ps -fp PID
-    |
+    |-- /proc/PID/cmdline
+    |-- /proc/PID/status
     v
-PARENT PROCESS
+PROCESS LIFECYCLE
     |
+    |-- ps -fp PPID
     |-- pstree -sp PID
-    |
+    |-- cat /proc/PID/cgroup
+    |-- systemctl status PID
+    |-- journalctl -u SERVICE
+    |-- inspect cron / supervisor configuration
     v
-TERMINATION
+CORRECTIVE ACTION
     |
-    |-- sudo kill PID
-    |
+    |-- Disable the unwanted launch mechanism
+    |-- Stop the responsible service or process
     v
 VERIFICATION
     |
-    |-- lsof /var/log/bad.log
-    |-- ls -lh /var/log/bad.log
+    |-- ps -p PID
+    |-- lsof /path/to/file
+    |-- fuser -v /path/to/file
+    |-- watch file size
     |-- df -h
 ```
+
 
 ## summary
 
